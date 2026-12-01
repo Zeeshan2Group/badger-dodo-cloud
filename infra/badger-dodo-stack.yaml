@@ -43,14 +43,18 @@ Parameters:
     Default: 4
   InstanceProfileName:
     Type: String
-    Default: LabInstanceProfile
-    Description: Existing instance profile (AWS Academy provides LabInstanceProfile).
+    Default: ""
+    Description: >-
+      Existing instance profile to use (the AWS Academy Learner Lab provides
+      LabInstanceProfile and does not allow creating IAM roles). Leave blank in a
+      normal AWS account to create a least-privilege role in this stack.
   LatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
 Conditions:
   UseToken: !Not [!Equals [!Ref GitToken, ""]]
+  CreateRole: !Equals [!Ref InstanceProfileName, ""]
 
 Resources:
   # ---------------------------------------------------------------- Network
@@ -238,6 +242,39 @@ Resources:
               - {StorageClass: GLACIER_IR, TransitionInDays: 90}
       Tags: [{Key: Name, Value: !Sub "${ProjectName}-exports"}]
 
+  # ------------------------------------------------------------- Identity
+  # Only created outside the Learner Lab: lets the app instances read the DB
+  # secret and write exports to the bucket, and nothing else.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Condition: CreateRole
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: app-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbSecret
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${ExportsBucket.Arn}/*"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: CreateRole
+    Properties:
+      Roles: [!Ref InstanceRole]
+
   # ------------------------------------------------------------- Compute
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
@@ -246,7 +283,7 @@ Resources:
       LaunchTemplateData:
         ImageId: !Ref LatestAmiId
         InstanceType: !Ref InstanceType
-        IamInstanceProfile: {Name: !Ref InstanceProfileName}
+        IamInstanceProfile: {Name: !If [CreateRole, !Ref InstanceProfile, !Ref InstanceProfileName]}
         SecurityGroupIds: [!Ref AppSecurityGroup]
         Monitoring: {Enabled: true}
         MetadataOptions:
